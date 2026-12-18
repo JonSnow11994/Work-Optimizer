@@ -3,32 +3,30 @@
 
 {% block content %}
 <div class="card">
-    <h2 style="margin-top:0">Расчет оптимального числа операторов (Эрланг C)</h2>
+    <h2 style="margin-top:0">Расчет оптимального числа операторов</h2>
     {% if error %}
     <div class="alert-error">{{ error }}</div>
     {% endif %}
-    <form action="/" method="post" enctype="multipart/form-data" class="form-inline">
-        <div class="fg" style="flex: 2; min-width: 220px;">
+    <form action="/" method="post" enctype="multipart/form-data">
+        <div class="fg">
             <label>Файл статистики (.xlsx):</label>
-            <input type="file" name="file" accept=".xlsx" required>
+            <div class="drop-zone" id="dropZone">
+                <input type="file" name="file" id="fileInput" accept=".xlsx" required hidden>
+                <div class="drop-zone-icon">📄</div>
+                <div class="drop-zone-text" id="dropText">
+                    Перетащите Excel-файл сюда или <span>нажмите для выбора</span>
+                </div>
+                <div class="drop-zone-hint">Поддерживается формат .xlsx</div>
+            </div>
         </div>
-        <div class="fg">
-            <label>Дата прогноза:</label>
-            <input type="date" name="target_date" value="{{ target_date }}" required>
+
+        <div class="form-inline" style="margin-top: 16px;">
+            <div class="fg" style="max-width: 240px;">
+                <label>Дата прогноза:</label>
+                <input type="date" name="target_date" value="{{ target_date }}" required>
+            </div>
+            <button type="submit" class="btn-primary">Рассчитать</button>
         </div>
-        <div class="fg">
-            <label>AHT (сек):</label>
-            <input type="number" name="aht" value="{{ aht }}" min="1" required>
-        </div>
-        <div class="fg">
-            <label>Target SL (%):</label>
-            <input type="number" name="target_sl" value="{{ target_sl }}" min="1" max="99" required>
-        </div>
-        <div class="fg">
-            <label>Время ответа (сек):</label>
-            <input type="number" name="target_time" value="{{ target_time }}" min="1" required>
-        </div>
-        <button type="submit" class="btn-primary">Рассчитать</button>
     </form>
 </div>
 
@@ -59,4 +57,41 @@
     </div>
 </div>
 {% endfor %}
+
+<script>
+    const dropZone = document.getElementById("dropZone");
+    const fileInput = document.getElementById("fileInput");
+    const dropText = document.getElementById("dropText");
+
+    dropZone.addEventListener("click", () => fileInput.click());
+
+    fileInput.addEventListener("change", () => {
+        if (fileInput.files.length > 0) {
+            updateFileName(fileInput.files[0].name);
+        }
+    });
+
+    dropZone.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        dropZone.classList.add("drag-over");
+    });
+
+    dropZone.addEventListener("dragleave", () => {
+        dropZone.classList.remove("drag-over");
+    });
+
+    dropZone.addEventListener("drop", (e) => {
+        e.preventDefault();
+        dropZone.classList.remove("drag-over");
+        if (e.dataTransfer.files.length > 0) {
+            fileInput.files = e.dataTransfer.files;
+            updateFileName(e.dataTransfer.files[0].name);
+        }
+    });
+
+    function updateFileName(name) {
+        dropZone.classList.add("has-file");
+        dropText.innerHTML = `Выбран файл: <b>${name}</b>`;
+    }
+</script>
 {% endblock %}
