@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from typing import List
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
@@ -26,24 +27,30 @@ async def index(request: Request, user: dict = Depends(require_user)):
 @router.post("/", response_class=HTMLResponse)
 async def calculate(
     request: Request,
-    file: UploadFile = File(...),
+    files: List[UploadFile] = File(...),
     target_date: str = Form(...),
     user: dict = Depends(require_user),
 ):
     tables = []
-    error = ""
+    errors = []
     cfg = get_calc_settings()
-    try:
-        content = await file.read()
-        tables = build_forecast_tables(
-            file_bytes=content,
-            target_date_str=target_date,
-            aht=cfg["aht"],
-            target_sl=cfg["target_sl"] / 100.0,
-            target_time=cfg["target_time"],
-        )
-    except Exception as e:
-        error = f"Ошибка обработки файла: {str(e)}"
+
+    for f in files:
+        if not f.filename:
+            continue
+        try:
+            content = await f.read()
+            file_tables = build_forecast_tables(
+                file_bytes=content,
+                target_date_str=target_date,
+                aht=cfg["aht"],
+                target_sl=cfg["target_sl"] / 100.0,
+                target_time=cfg["target_time"],
+                filename=f.filename,
+            )
+            tables.extend(file_tables)
+        except Exception as e:
+            errors.append(f"Файл «{f.filename}»: {str(e)}")
 
     return templates.TemplateResponse(
         request,
@@ -51,7 +58,7 @@ async def calculate(
         {
             "user": user,
             "tables": tables,
-            "error": error,
+            "error": " | ".join(errors),
             "target_date": target_date,
         },
     )
