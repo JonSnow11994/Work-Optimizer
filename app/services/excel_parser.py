@@ -1,13 +1,12 @@
 import io
+import os
 import re
 from datetime import datetime
 from typing import Dict, List, Optional
 import openpyxl
 from app.services.erlang import calculate_agents, get_source_date
 
-
 def _find_period_year_month(row: tuple) -> Optional[tuple]:
-    """Ищет дату вида YYYY-MM-DD в строке периода отчета."""
     for cell in row:
         if isinstance(cell, datetime):
             return (cell.year, cell.month)
@@ -17,9 +16,7 @@ def _find_period_year_month(row: tuple) -> Optional[tuple]:
                 return (int(match.group(1)), int(match.group(2)))
     return None
 
-
 def _find_report_date(row: tuple) -> Optional[datetime]:
-    """Ищет дату формирования отчета (например, 18.12.2026)."""
     for cell in row:
         if isinstance(cell, datetime):
             return cell
@@ -32,18 +29,21 @@ def _find_report_date(row: tuple) -> Optional[datetime]:
                     pass
     return None
 
+def _find_group_name(row: tuple) -> Optional[str]:
+    """Извлекает название линии из строки 'Звонковая группа'."""
+    for cell in row[1:]:
+        if cell is not None and str(cell).strip():
+            return str(cell).strip()
+    return None
 
 def _is_hourly_header(row: tuple) -> bool:
-    """Проверяет, является ли строка заголовком часов (0:00, 1:00, ...)."""
     if len(row) < 25:
         return False
     c1 = str(row[1]).strip() if row[1] is not None else ""
     c2 = str(row[2]).strip() if row[2] is not None else ""
     return c1.startswith("0:00") and c2.startswith("1:00")
 
-
 def _parse_day_number(val) -> Optional[int]:
-    """Извлекает число месяца из строки вида '1 Вт' или '18 Пт'."""
     if val is None:
         return None
     match = re.match(r"^\s*(\d{1,2})\s+[А-Яа-яЁё]{2}\s*$", str(val))
@@ -53,17 +53,16 @@ def _parse_day_number(val) -> Optional[int]:
             return day
     return None
 
-
 def build_forecast_tables(
     file_bytes: bytes,
     target_date_str: str,
     aht: int,
     target_sl: float,
     target_time: int,
+    filename: str = "",
 ) -> List[dict]:
     wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
 
-    # Ищем лист "Звонки" (без учета регистра и пробелов)
     sheet = None
     for name in wb.sheetnames:
         if name.strip().lower() == "звонки":
@@ -71,25 +70,25 @@ def build_forecast_tables(
             break
 
     if sheet is None:
-        raise ValueError("В файле не найден лист 'Звонки'.")
+        # Если листа 'Звонки' нет (например, в выгрузке чатов), берем первый лист
+        sheet = wb.active
 
     history: Dict[str, List[float]] = {}
     current_ym: Optional[tuple] = None
     report_dt: Optional[datetime] = None
+    group_name: Optional[str] = None
     in_calls_block = False
 
     for row in sheet.iter_rows(values_only=True):
         if not row:
             continue
 
-        # Обновляем год и месяц из шапки блока
         ym = _find_period_year_month(row)
         if ym:
             current_ym = ym
             in_calls_block = False
             continue
 
-        # Фиксируем дату формирования отчета, чтобы отсечь будущие дни месяца
         first_cell = str(row[0]).strip().lower() if row[0] is not None else ""
         if "дата формирования" in first_cell:
             rep = _find_report_date(row)
@@ -97,16 +96,17 @@ def build_forecast_tables(
                 report_dt = rep
             continue
 
-        # Ищем шапку почасовой таблицы (0:00 ... 23:00)
+        if "звонковая группа" in first_cell and not group_name:
+            group_name = _find_group_name(row)
+            continue
+
         if _is_hourly_header(row):
             in_calls_block = True
             continue
 
-        # Читаем строки дней внутри первого найденного блока звонков
         if in_calls_block:
             day_num = _parse_day_number(row[0])
             if day_num is None:
-                # Блок закончился (начался следующий блок "Отчет звонки по часам")
                 if history:
                     break
                 in_calls_block = False
@@ -121,7 +121,6 @@ def build_forecast_tables(
             except ValueError:
                 continue
 
-            # Пропускаем будущие дни после даты формирования отчета (где стоят нули)
             if report_dt and row_dt.date() > report_dt.date():
                 continue
 
@@ -136,8 +135,11 @@ def build_forecast_tables(
             date_key = row_dt.strftime("%Y-%m-%d")
             history[date_key] = calls_24h
 
+    fallback_name = os.path.splitext(filename)[0] if filename else "Без названия"
+    line_title = group_name or fallback_name
+
     if not history:
-        raise ValueError("На листе 'Звонки' не найдена таблица со звонками по часам.")
+        raise ValueError(f"В файле «{filename or line_title}» не найдена таблица по часам.")
 
     target_dt = datetime.strptime(target_date_str, "%Y-%m-%d")
     source_dt = get_source_date(target_dt)
@@ -159,9 +161,9 @@ def build_forecast_tables(
 
     return [
         {
-            "title": f"Расчет на {target_dt.strftime('%d.%m.%Y')} (база: {source_key})",
+            "title": f"{line_title} — расчет на {target_dt.strftime('%d.%m.%Y')} (база: {source_key})",
             "rows": [
-                {"label": "Прогноз звонков", "values": formatted_calls, "is_plan": False},
+                {"label": "Прогноз обращений", "values": formatted_calls, "is_plan": False},
                 {"label": "План операторов (Эрланг C)", "values": planned_agents, "is_plan": True},
             ],
         }
