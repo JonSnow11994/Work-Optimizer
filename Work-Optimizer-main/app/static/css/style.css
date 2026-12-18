@@ -1,0 +1,42 @@
+.drop-zone {
+    border: 2px dashed #b0c4de;
+    border-radius: 10px;
+    padding: 32px 20px;
+    text-align: center;
+    background: #f8fbff;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.drop-zone:hover,
+.drop-zone.drag-over {
+    border-color: #0056b3;
+    background: #eef5ff;
+}
+
+.drop-zone.has-file {
+    border-color: #137333;
+    background: #f1f9f4;
+}
+
+.drop-zone-icon {
+    font-size: 32px;
+    margin-bottom: 8px;
+}
+
+.drop-zone-text {
+    font-size: 15px;
+    color: #333;
+}
+
+.drop-zone-text span {
+    color: #0056b3;
+    text-decoration: underline;
+    font-weight: bold;
+}
+
+.drop-zone-hint {
+    font-size: 12px;
+    color: #777;
+    margin-top: 6px;
+}

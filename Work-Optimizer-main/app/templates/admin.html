@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}Админ-панель — Work Optimizer{% endblock %}
+{% block body_class %}admin-body{% endblock %}
+
+{% block content %}
+{% if msg %}<div class="alert-success">{{ msg }}</div>{% endif %}
+{% if err %}<div class="alert-error">{{ err }}</div>{% endif %}
+
+<div class="card">
+    <h3 style="margin-top:0">Параметры расчета (Эрланг C)</h3>
+    <form action="/admin/settings" method="post" class="form-inline">
+        <div class="fg">
+            <label>AHT (сек):</label>
+            <input type="number" name="aht" value="{{ settings.aht }}" min="1" required>
+        </div>
+        <div class="fg">
+            <label>Target SL (%):</label>
+            <input type="number" name="target_sl" value="{{ settings.target_sl }}" min="1" max="99" required>
+        </div>
+        <div class="fg">
+            <label>Время ответа (сек):</label>
+            <input type="number" name="target_time" value="{{ settings.target_time }}" min="1" required>
+        </div>
+        <button type="submit" class="btn-primary">Сохранить параметры</button>
+    </form>
+</div>
+
+<div class="card">
+    <h3 style="margin-top:0">Выдать доступ новому пользователю</h3>
+    <form action="/admin/create" method="post" class="form-inline">
+        <div class="fg">
+            <label>Логин:</label>
+            <input type="text" name="username" required>
+        </div>
+        <div class="fg">
+            <label>Пароль:</label>
+            <input type="text" name="password" required>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;padding-bottom:10px;font-size:13px">
+            <input type="checkbox" name="is_admin" id="adm">
+            <label for="adm" style="margin:0">Админ</label>
+        </div>
+        <button type="submit" class="btn-success">Создать</button>
+    </form>
+</div>
+
+<div class="card">
+    <h3 style="margin-top:0">Список пользователей</h3>
+    <table>
+        <thead>
+            <tr>
+                <th>ID</th>
+                <th>Логин</th>
+                <th>Роль</th>
+                <th>Действие</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for uid, uname, is_adm in users %}
+            <tr>
+                <td>{{ uid }}</td>
+                <td><b>{{ uname }}</b></td>
+                <td>{{ "Администратор" if is_adm else "Пользователь" }}</td>
+                <td>
+                    {% if uname != user.username %}
+                    <form action="/admin/delete" method="post" style="margin:0">
+                        <input type="hidden" name="user_id" value="{{ uid }}">
+                        <button type="submit" class="btn-danger">Удалить</button>
+                    </form>
+                    {% else %}
+                    <span style="color:#888;font-size:12px">Текущий</span>
+                    {% endif %}
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endblock %}
