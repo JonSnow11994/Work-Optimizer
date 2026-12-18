@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Вход — Work Optimizer{% endblock %}
+{% block body_class %}login-body{% endblock %}
+
+{% block content %}
+<div class="card">
+    <h2 style="margin-top:0;text-align:center">Авторизация</h2>
+    {% if error %}
+    <div class="alert-error" style="text-align:center">{{ error }}</div>
+    {% endif %}
+    <form action="/login" method="post">
+        <div class="fg">
+            <label>Логин:</label>
+            <input type="text" name="username" required autofocus>
+        </div>
+        <div class="fg">
+            <label>Пароль:</label>
+            <input type="password" name="password" required>
+        </div>
+        <button type="submit" class="btn-primary" style="width:100%">Войти</button>
+    </form>
+</div>
+{% endblock %}
