@@ -3,7 +3,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from app.database import get_db
+from app.database import get_calc_settings, get_db, update_calc_settings
 from app.services.auth_service import hash_password, require_admin
 
 router = APIRouter(prefix="/admin")
@@ -15,11 +15,30 @@ async def admin_panel(
 ):
     with get_db() as conn:
         users = conn.execute("SELECT id, username, is_admin FROM users ORDER BY id").fetchall()
+    calc_settings = get_calc_settings()
     return templates.TemplateResponse(
         request,
         "admin.html",
-        {"user": user, "users": users, "msg": msg, "err": err},
+        {
+            "user": user,
+            "users": users,
+            "settings": calc_settings,
+            "msg": msg,
+            "err": err,
+        },
     )
+
+@router.post("/settings")
+async def save_settings(
+    aht: int = Form(...),
+    target_sl: int = Form(...),
+    target_time: int = Form(...),
+    user: dict = Depends(require_admin),
+):
+    if aht < 1 or not (1 <= target_sl <= 99) or target_time < 1:
+        return RedirectResponse(url="/admin?err=Некорректные+параметры+расчета", status_code=303)
+    update_calc_settings(aht=aht, target_sl=target_sl, target_time=target_time)
+    return RedirectResponse(url="/admin?msg=Параметры+расчета+сохранены", status_code=303)
 
 @router.post("/create")
 async def create_user(
