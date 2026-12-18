@@ -13,14 +13,14 @@
 
 <form action="/" method="post" enctype="multipart/form-data" style="max-width: 700px; margin-bottom: 32px;">
     <div style="margin-bottom: 16px;">
-        <label style="display: block; font-weight: bold; margin-bottom: 8px;">Файл статистики (.xlsx):</label>
+        <label style="display: block; font-weight: bold; margin-bottom: 8px;">Файлы статистики (.xlsx) — выберите сразу несколько (линии звонков + чаты):</label>
         <div class="drop-zone" id="drop-zone" onclick="document.getElementById('file-input').click()">
-            <div class="drop-zone-icon">📄</div>
+            <div class="drop-zone-icon">📂</div>
             <div class="drop-zone-text" id="drop-zone-text">
-                Перетащите Excel-файл сюда или <span>нажмите для выбора</span>
+                Перетащите Excel-файлы сюда или <span>нажмите для выбора</span>
             </div>
-            <div class="drop-zone-hint">Поддерживается формат .xlsx (лист «Звонки»)</div>
-            <input type="file" id="file-input" name="file" accept=".xlsx" required style="display: none;">
+            <div class="drop-zone-hint">Можно выбрать сразу 4 файла (3 линии звонков + 1 чаты)</div>
+            <input type="file" id="file-input" name="files" accept=".xlsx" multiple required style="display: none;">
         </div>
     </div>
 
@@ -37,7 +37,7 @@
 {% if tables %}
     {% for table in tables %}
     <div style="margin-bottom: 32px;">
-        <h3 style="margin-bottom: 12px;">{{ table.title }}</h3>
+        <h3 style="margin-bottom: 12px; color: #1a1a1a;">{{ table.title }}</h3>
         <div style="overflow-x: auto;">
             <table border="1" cellpadding="8" cellspacing="0" style="border-collapse: collapse; width: 100%; text-align: center; font-size: 14px; border-color: #d0d7de;">
                 <thead>
@@ -69,17 +69,16 @@
     const fileInput = document.getElementById('file-input');
     const dropText = document.getElementById('drop-zone-text');
 
-    function updateFileName(file) {
-        if (file) {
+    function updateFileNames(files) {
+        if (files && files.length > 0) {
             dropZone.classList.add('has-file');
-            dropText.innerHTML = 'Выбран файл: <strong>' + file.name + '</strong>';
+            const names = Array.from(files).map(f => f.name).join(', ');
+            dropText.innerHTML = 'Выбрано файлов (<strong>' + files.length + '</strong>):<br><span style="font-size: 13px; text-decoration: none; color: #137333;">' + names + '</span>';
         }
     }
 
     fileInput.addEventListener('change', () => {
-        if (fileInput.files.length > 0) {
-            updateFileName(fileInput.files[0]);
-        }
+        updateFileNames(fileInput.files);
     });
 
     dropZone.addEventListener('dragover', (e) => {
@@ -96,7 +95,7 @@
         dropZone.classList.remove('drag-over');
         if (e.dataTransfer.files.length > 0) {
             fileInput.files = e.dataTransfer.files;
-            updateFileName(e.dataTransfer.files[0]);
+            updateFileNames(e.dataTransfer.files);
         }
     });
 </script>
