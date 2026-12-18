@@ -156,4 +156,78 @@ async def create_user(request: Request, username: str = Form(...), password: str
     uname = username.strip()
     if not uname or not password:
         return RedirectResponse(url="/admin?err=Заполните+логин+и+пароль", status_code=303)
-    try:
+    try: with sqlite3.connect(DB_PATH) as conn:
+            conn.execute("INSERT INTO users (username, password_hash, is_admin) VALUES (?, ?, ?)", (uname, hash_password(password), 1 if is_admin else 0))
+        return RedirectResponse(url=f"/admin?msg=Пользователь+{uname}+создан", status_code=303)
+    except sqlite3.IntegrityError:
+        return RedirectResponse(url="/admin?err=Такой+логин+уже+существует", status_code=303)
+
+@app.post("/admin/delete")
+async def delete_user(request: Request, user_id: int = Form(...)):
+    user = get_current_user(request)
+    if not user or not user["is_admin"]:
+        raise HTTPException(403, "Доступ запрещен.")
+    with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute("SELECT username FROM users WHERE id = ?", (user_id,)).fetchone()
+        if row and row[0] == user["username"]:
+            return RedirectResponse(url="/admin?err=Нельзя+удалить+самого+себя", status_code=303)
+        conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+    return RedirectResponse(url="/admin?msg=Пользователь+удален", status_code=303)
+
+@app.get("/", response_class=HTMLResponse)
+async def index(request: Request):
+    user = get_current_user(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    return f"""<!DOCTYPE html><html lang="ru"><head><meta charset="UTF-8"><title>Расчет нагрузки</title><style>{BASE_CSS} body{{max-width:600px}} .fg{{margin-bottom:20px}} label{{display:block;font-weight:bold;margin-bottom:6px}} input[type="date"]{{padding:10px;width:100%;box-sizing:border-box;border:1px solid #ccc;border-radius:6px}} .dz{{border:2px dashed #0056b3;border-radius:8px;padding:22px;text-align:center;background:#f8fbff;cursor:pointer}} .dz.dragover{{background:#e6f0ff}} .dz input{{display:none}} .fl{{margin-top:8px;font-size:13px;color:#0056b3;font-weight:bold}} button{{padding:12px;width:100%;background:#0056b3;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:16px;font-weight:bold}}</style></head>
+    <body>{render_navbar(user)}<div class="card"><h2>Калькулятор плановой нагрузки</h2>
+    <form action="/calculate" method="post" enctype="multipart/form-data">
+        <div class="fg"><label>1. Дата плана:</label><input type="date" name="target_date" required></div>
+        <div class="fg"><label>2. 3 файла со звонками (лист «Звонки»):</label><div class="dz" id="z2"><div>Перетащите 3 файла или <b>нажмите для выбора</b></div><input type="file" name="calls_files" id="i2" accept=".xlsx" multiple required><div class="fl" id="l2"></div></div></div>
+        <button type="submit">Рассчитать нагрузку</button>
+    </form></div><script>
+        const Z=document.getElementById('z2'),I=document.getElementById('i2'),L=document.getElementById('l2');
+        const up=f=>L.textContent=f.length?'Выбрано: '+Array.from(f).map(x=>x.name).join(', '):'';
+        Z.onclick=()=>I.click(); I.onchange=()=>up(I.files);
+        Z.ondragover=e=>{{e.preventDefault();Z.classList.add('dragover')}}; Z.ondragleave=()=>Z.classList.remove('dragover');
+        Z.ondrop=e=>{{e.preventDefault();Z.classList.remove('dragover');if(e.dataTransfer.files.length){{I.files=e.dataTransfer.files;up(I.files)}}}};
+    </script></body></html>"""
+
+@app.post("/calculate", response_class=HTMLResponse)
+async def calculate(request: Request, target_date: str = Form(...), calls_files: List[UploadFile] = File(...)):
+    user = get_current_user(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    if len(calls_files) != 3:
+        raise HTTPException(400, "Нужно загрузить ровно 3 файла.")
+    dt_t = datetime.strptime(target_date, "%Y-%m-%d")
+    dt_s = get_source_date(dt_t)
+    t_str, s_str, s_day = dt_t.strftime("%d.%m"), dt_s.strftime("%d.%m"), dt_s.day
+    lines = {"Общая линия": None, "Как отправить ЭТРН": None, "Первоначальная настройка": None}
+    for f in calls_files:
+        wb = openpyxl.load_workbook(io.BytesIO(await f.read()), data_only=True)
+        ws = next((wb[n] for n in wb.sheetnames if "звонки" in n.lower()), None)
+        if not ws:
+            raise HTTPException(400, f"В {f.filename} нет листа «Звонки».")
+        line = None
+        for r in range(1, 8):
+            for c in range(1, 15):
+                v = str(ws.cell(r, c).value or "").lower()
+                if "1-я линия" in v or "saby tms" in v or "общая линия" in v: line = "Общая линия"
+                elif "этрн" in v: line = "Как отправить ЭТРН"
+                elif "первоначальная настройка" in v: line = "Первоначальная настройка"
+        if not line:
+            raise HTTPException(400, f"В {f.filename} не определена линия.")
+        t_row = next((r for r in range(8, ws.max_row + 1) if (m := re.match(r"^(\d{1,2})(?:\s|$)", str(ws.cell(r, 1).value or "").strip())) and int(m.group(1)) == s_day), None)
+        if not t_row:
+            raise HTTPException(400, f"В {f.filename} не найдена строка за {s_str}.")
+        lines[line] = [float(ws.cell(t_row, c).value or 0) for c in range(2, 26)]
+    if any(v is None for v in lines.values()):
+        raise HTTPException(400, "Загружены файлы не для всех трех линий.")
+    tot = [sum(x) for x in zip(lines["Общая линия"], lines["Первоначальная настройка"], lines["Как отправить ЭТРН"])]
+    tables_html = ""
+    for line_name in ["Общая линия", "Первоначальная настройка", "Как отправить ЭТРН"]:
+        c_data = lines[line_name]
+        tables_html += render_table(f"Расчет потребности по нагрузке за {t_str} — {line_name}", [("Звонки", c_data, False), ("План (операторы)", [calculate_agents(x) for x in c_data], True)])
+    tables_html += render_table(f"Расчет потребности по нагрузке за {t_str} — Общая + стажерс (Сводка)", [("Звонки (Общая линия)", lines["Общая линия"], False), ("Звонки (Первоначальная настройка)", lines["Первоначальная настройка"], False), ("Звонки (Как отправить ЭТРН)", lines["Как отправить ЭТРН"], False), ("Всего звонков", tot, False), ("План (операторы)", [calculate_agents(x) for x in tot], True)])
+    return f"""<!DOCTYPE html><html lang="ru"><head><meta charset="UTF-8"><title>Результат за {t_str}</title><style>{BASE_CSS} body{{max-width:1300px}} .header{{display:flex;justify-content:space-between;align-items:center;margin-bottom:25px;background:#fff;padding:20px 25px;border-radius:10px}} .btn-back{{padding:10px 18px;background:#0056b3;color:#fff;text-decoration:none;border-radius:6px;font-weight:bold;font-size:14px}} .table-block{{background:#fff;padding:20px;border-radius:10px;box-shadow:0 2px 8px rgba(0,0,0,.06);margin-bottom:25px}} .table-block h3{{margin:0 0 15px 0;font-size:17px;color:#0056b3}} .table-wrap{{overflow-x:auto}} table{{width:100%;border-collapse:collapse;font-size:13px;text-align:center}} th,td{{border:1px solid #dde2e8;padding:8px 6px;min-width:38px}} th{{background:#f0f4f8}} .row-title{{text-align:left;font-weight:bold;min-width:210px;background:#fafbfc;position:sticky;left:0}} .plan-row td{{background:#e6f4ea;font-weight:bold;color:#137333}} .plan-row .row-title{{background:#d7eedc}}</style></head>
