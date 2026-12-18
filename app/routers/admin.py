@@ -16,8 +16,9 @@ async def admin_panel(
     with get_db() as conn:
         users = conn.execute("SELECT id, username, is_admin FROM users ORDER BY id").fetchall()
     return templates.TemplateResponse(
+        request,
         "admin.html",
-        {"request": request, "user": user, "users": users, "msg": msg, "err": err},
+        {"user": user, "users": users, "msg": msg, "err": err},
     )
 
 @router.post("/create")
