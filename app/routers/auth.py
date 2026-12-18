@@ -9,7 +9,7 @@ templates = Jinja2Templates(directory="app/templates")
 
 @router.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request, error: str = ""):
-    return templates.TemplateResponse("login.html", {"request": request, "error": error, "user": None})
+    return templates.TemplateResponse(request, "login.html", {"error": error, "user": None})
 
 @router.post("/login")
 async def login_action(username: str = Form(...), password: str = Form(...)):
