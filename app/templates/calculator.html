@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Калькулятор смен — Work Optimizer{% endblock %}
+
+{% block content %}
+<div class="card">
+    <h2 style="margin-top:0">Расчет оптимального числа операторов (Эрланг C)</h2>
+    {% if error %}
+    <div class="alert-error">{{ error }}</div>
+    {% endif %}
+    <form action="/" method="post" enctype="multipart/form-data" class="form-inline">
+        <div class="fg" style="flex: 2; min-width: 220px;">
+            <label>Файл статистики (.xlsx):</label>
+            <input type="file" name="file" accept=".xlsx" required>
+        </div>
+        <div class="fg">
+            <label>Дата прогноза:</label>
+            <input type="date" name="target_date" value="{{ target_date }}" required>
+        </div>
+        <div class="fg">
+            <label>AHT (сек):</label>
+            <input type="number" name="aht" value="{{ aht }}" min="1" required>
+        </div>
+        <div class="fg">
+            <label>Target SL (%):</label>
+            <input type="number" name="target_sl" value="{{ target_sl }}" min="1" max="99" required>
+        </div>
+        <div class="fg">
+            <label>Время ответа (сек):</label>
+            <input type="number" name="target_time" value="{{ target_time }}" min="1" required>
+        </div>
+        <button type="submit" class="btn-primary">Рассчитать</button>
+    </form>
+</div>
+
+{% for table in tables %}
+<div class="card">
+    <h3 style="margin-top:0">{{ table.title }}</h3>
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Показатель</th>
+                    {% for h in range(24) %}
+                    <th>{{ "%02d:00"|format(h) }}</th>
+                    {% endfor %}
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in table.rows %}
+                <tr class="{{ 'plan-row' if row.is_plan else '' }}">
+                    <td class="row-title">{{ row.label }}</td>
+                    {% for val in row.values %}
+                    <td>{{ val }}</td>
+                    {% endfor %}
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endfor %}
+{% endblock %}
