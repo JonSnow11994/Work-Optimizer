@@ -13,9 +13,9 @@ templates = Jinja2Templates(directory="app/templates")
 async def index(request: Request, user: dict = Depends(require_user)):
     tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
     return templates.TemplateResponse(
+        request,
         "calculator.html",
         {
-            "request": request,
             "user": user,
             "tables": [],
             "error": "",
@@ -51,9 +51,9 @@ async def calculate(
         error = f"Ошибка обработки файла: {str(e)}"
 
     return templates.TemplateResponse(
+        request,
         "calculator.html",
         {
-            "request": request,
             "user": user,
             "tables": tables,
             "error": error,
