@@ -3,10 +3,30 @@
 {% block body_class %}admin-body{% endblock %}
 
 {% block content %}
+{% if msg %}<div class="alert-success">{{ msg }}</div>{% endif %}
+{% if err %}<div class="alert-error">{{ err }}</div>{% endif %}
+
+<div class="card">
+    <h3 style="margin-top:0">Параметры расчета (Эрланг C)</h3>
+    <form action="/admin/settings" method="post" class="form-inline">
+        <div class="fg">
+            <label>AHT (сек):</label>
+            <input type="number" name="aht" value="{{ settings.aht }}" min="1" required>
+        </div>
+        <div class="fg">
+            <label>Target SL (%):</label>
+            <input type="number" name="target_sl" value="{{ settings.target_sl }}" min="1" max="99" required>
+        </div>
+        <div class="fg">
+            <label>Время ответа (сек):</label>
+            <input type="number" name="target_time" value="{{ settings.target_time }}" min="1" required>
+        </div>
+        <button type="submit" class="btn-primary">Сохранить параметры</button>
+    </form>
+</div>
+
 <div class="card">
     <h3 style="margin-top:0">Выдать доступ новому пользователю</h3>
-    {% if msg %}<div class="alert-success">{{ msg }}</div>{% endif %}
-    {% if err %}<div class="alert-error">{{ err }}</div>{% endif %}
     <form action="/admin/create" method="post" class="form-inline">
         <div class="fg">
             <label>Логин:</label>
