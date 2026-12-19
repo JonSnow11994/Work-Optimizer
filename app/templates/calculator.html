@@ -235,9 +235,10 @@ return name.trim().toLowerCase() === 'звонки';
 if (!targetSheetName) {
 targetSheetName = workbook.SheetNames.find(function(name) {
 const sheet = workbook.Sheets[name];
-const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', raw: false });
 return rows.some(function(r) {
-return r && r.some(function(c) { return String(c).trim() === '0:00'; }) && r.some(function(c) { return String(c).trim() === '23:00'; });
+return r && r.some(function(c) { return /^0?0:00(:00)?$/.test(String(c).trim()); }) &&
+r.some(function(c) { return /^23:00(:00)?$/.test(String(c).trim()); });
 });
 });
 }
@@ -245,9 +246,9 @@ if (!targetSheetName) {
 throw new Error('В файле "' + fileName + '" не найден лист "Звонки".');
 }
 const sheet = workbook.Sheets[targetSheetName];
-const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', raw: false });
 let groupName = fileName.replace(/.(xlsx|xls|csv)$/i, '');
-for (let i = 0; i < Math.min(15, rows.length); i++) {
+for (let i = 0; i < Math.min(20, rows.length); i++) {
 const row = rows.at(i);
 if (!row) continue;
 const labelIdx = row.findIndex(function(c) { return String(c).toLowerCase().includes('звонковая группа'); });
@@ -271,18 +272,32 @@ const tables = new Array();
 for (let i = 0; i < rows.length; i++) {
 const row = rows.at(i);
 if (!row) continue;
-const col0 = row.findIndex(function(c) { return String(c).trim() === '0:00'; });
-const col23 = row.findIndex(function(c) { return String(c).trim() === '23:00'; });
+const col0 = row.findIndex(function(c) { return /^0?0:00(:00)?$/.test(String(c).trim()); });
+const col23 = row.findIndex(function(c) { return /^23:00(:00)?$/.test(String(c).trim()); });
 if (col0 !== -1 && col23 !== -1 && col23 > col0) {
 const dayRows = {};
 for (let r = i + 1; r < rows.length; r++) {
 const dRow = rows.at(r);
 if (!dRow) continue;
-const firstCell = String(dRow.at(0) || '').trim();
-if (firstCell.toLowerCase().includes('отчет звонки')) break;
-const dayMatch = firstCell.match(/^(\d{1,2})\s*(пн|вт|ср|чт|пт|сб|вс)?$/i);
+let dayNum = null;
+let isNewReport = false;
+for (let cIdx = 0; cIdx < Math.min(3, col0); cIdx++) {
+const cellText = String(dRow.at(cIdx) || '').trim();
+if (cellText.toLowerCase().includes('отчет звонки')) {
+isNewReport = true;
+break;
+}
+const dayMatch = cellText.match(/^(\d{1,2})(?:\s*(?:пн|вт|ср|чт|пт|сб|вс))?$/i);
 if (dayMatch) {
-const dayNum = parseInt(dayMatch.at(1), 10);
+const parsedDay = parseInt(dayMatch.at(1), 10);
+if (parsedDay >= 1 && parsedDay <= 31) {
+dayNum = parsedDay;
+break;
+}
+}
+}
+if (isNewReport) break;
+if (dayNum !== null) {
 const vals = new Array();
 for (let h = 0; h < 24; h++) {
 vals.push(parseDurationToSeconds(dRow.at(col0 + h)));
