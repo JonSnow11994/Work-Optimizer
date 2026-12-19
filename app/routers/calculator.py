@@ -1,85 +1,88 @@
 import json
-from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, Request, Form, Depends
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from app.database import get_calc_settings
-from app.services.auth_service import require_user
-from app.services.erlang import calculate_agents
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.services.excel_parser import build_forecast_tables
 
 router = APIRouter()
 templates = Jinja2Templates(directory="app/templates")
 
 
-@router.get("/", response_class=HTMLResponse)
-async def index(request: Request, user: dict = Depends(require_user)):
+def get_current_user(request: Request):
+    return request.session.get("user")
+
+
+@router.get("/calculator", response_class=HTMLResponse)
+async def calculator_page(request: Request):
+    user = get_current_user(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+
     return templates.TemplateResponse(
-        request,
         "calculator.html",
         {
+            "request": request,
             "user": user,
-            "tables": [],
-            "error": "",
-            "target_date": "",
+            "forecast_date": "",
+            "tables": None,
+            "error": None,
         },
     )
 
 
-@router.post("/", response_class=HTMLResponse)
-async def calculate(
+@router.post("/calculator", response_class=HTMLResponse)
+async def calculate_shifts(
     request: Request,
+    forecast_date: str = Form(""),
     parsed_payload: str = Form(""),
-    target_date: str = Form(""),
-    user: dict = Depends(require_user),
+    db: Session = Depends(get_db),
 ):
-    tables = []
-    errors = []
-    cfg = get_calc_settings()
+    user = get_current_user(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
 
-    if not parsed_payload:
-        errors.append("Не получены данные из файлов. Попробуйте выбрать файлы заново.")
-    else:
-        try:
-            items = json.loads(parsed_payload)
-            default_aht = int(cfg["aht"])
-            target_sl_ratio = float(cfg["target_sl"]) / 100.0
-            target_time = int(cfg["target_time"])
+    try:
+        if not parsed_payload or not parsed_payload.strip():
+            raise ValueError("Не переданы данные файлов. Выберите файлы и нажмите «Рассчитать».")
 
-            for item in items:
-                group_name = item.get("group_name") or "Группа"
-                source_date = item.get("source_date") or ""
-                hourly_calls = item.get("hourly_calls") or [0] * 24
-                channel_aht = item.get("aht") if item.get("aht") else default_aht
+        data = json.loads(parsed_payload)
+        # Защита от двойного json.dumps на фронтенде (исправляет 'str' object has no attribute 'get')
+        if isinstance(data, str):
+            data = json.loads(data)
 
-                calls_values = [int(hourly_calls[h]) if h < len(hourly_calls) else 0 for h in range(24)]
-                agents_values = [
-                    calculate_agents(
-                        calls=c,
-                        aht=channel_aht,
-                        target_sl=target_sl_ratio,
-                        target_time=target_time,
-                    )
-                    for c in calls_values
-                ]
+        if isinstance(data, list):
+            data = {"forecast_date": forecast_date, "files": data}
 
-                tables.append(
-                    {
-                        "title": f"{group_name} (база: {source_date}, AHT: {channel_aht} с)",
-                        "rows": [
-                            {"label": "Обращения", "values": calls_values, "is_plan": False},
-                            {"label": "Операторы", "values": agents_values, "is_plan": True},
-                        ],
-                    }
-                )
-        except Exception as e:
-            errors.append(f"Ошибка обработки данных: {str(e)}")
+        if not isinstance(data, dict):
+            raise ValueError("Некорректный формат переданных данных.")
 
-    return templates.TemplateResponse(
-        request,
-        "calculator.html",
-        {
-            "user": user,
-            "tables": tables,
-            "error": " | ".join(errors),
-            "target_date": target_date,
-        },
-    )
+        target_date = (data.get("forecast_date") or forecast_date or "").strip()
+        if not target_date:
+            raise ValueError("Не указана дата прогноза.")
+
+        tables = build_forecast_tables(data=data, forecast_date_str=target_date, db=db)
+
+        return templates.TemplateResponse(
+            "calculator.html",
+            {
+                "request": request,
+                "user": user,
+                "forecast_date": target_date,
+                "tables": tables,
+                "error": None,
+            },
+        )
+    except Exception as exc:
+        return templates.TemplateResponse(
+            "calculator.html",
+            {
+                "request": request,
+                "user": user,
+                "forecast_date": forecast_date,
+                "tables": None,
+                "error": f"Ошибка обработки данных: {exc}",
+            },
+        )
