@@ -309,4 +309,42 @@ def build_forecast_tables(
     Возвращает список таблиц (словарей) для рендера в calculator.html.
     """
     target_date = datetime.strptime(target_date_str, "%Y-%m-%d").date()
+    parsed = parse_excel_file(
+        file_bytes=file_bytes,
+        filename=filename,
+        target_date=target_date,
+        default_aht=aht,
+    )
+
+    channel_aht = parsed.get("aht", aht)
+    sl_percent = target_sl * 100.0 if target_sl <= 1.0 else target_sl
+
+    hours_headers = [f"{h:02d}:00" for h in range(24)]
+    calls_values: List[int] = list()
+    agents_values: List[int] = list()
+
+    for h in range(24):
+        c = int(parsed["hourly_calls"].get(h, 0))
+        ag = calculate_agents(
+            calls=c,
+            aht=channel_aht,
+            target_sl=sl_percent,
+            target_time=target_time,
+        )
+        calls_values.append(c)
+        agents_values.append(ag)
+
+    table_data = {
+        "title": f"{parsed['group_name']} (база: {parsed['source_date']}, AHT: {channel_aht} с)",
+        "group_name": parsed["group_name"],
+        "source_date": parsed["source_date"],
+        "filename": filename,
+        "headers": hours_headers,
+        "rows": [
+            {"label": "Обращения", "values": calls_values},
+            {"label": "Операторы", "values": agents_values},
+        ],
+    }
+
+    return [table_data]
 
