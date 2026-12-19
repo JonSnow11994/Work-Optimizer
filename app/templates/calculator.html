@@ -5,13 +5,17 @@
 {% block content %}
 <h2>Расчет оптимального числа операторов</h2>
 
+<div id="client-error" style="display: none; color: #b00020; background: #fdecea; border: 1px solid #f5c2c7; padding: 12px 16px; border-radius: 6px; margin-bottom: 16px;"></div>
+
 {% if error %}
 <div style="color: #b00020; background: #fdecea; border: 1px solid #f5c2c7; padding: 12px 16px; border-radius: 6px; margin-bottom: 16px;">
     {{ error }}
 </div>
 {% endif %}
 
-<form action="/" method="post" enctype="multipart/form-data" style="max-width: 700px; margin-bottom: 32px;">
+<form id="calc-form" action="/" method="post" style="max-width: 700px; margin-bottom: 32px;">
+    <input type="hidden" id="parsed_payload" name="parsed_payload" value="">
+
     <div style="margin-bottom: 16px;">
         <label style="display: block; font-weight: bold; margin-bottom: 8px;">Файлы статистики (.xlsx) — выберите сразу несколько (линии звонков + чаты):</label>
         <div class="drop-zone" id="drop-zone" onclick="document.getElementById('file-input').click()">
@@ -20,7 +24,7 @@
                 Перетащите Excel-файлы сюда или <span>нажмите для выбора</span>
             </div>
             <div class="drop-zone-hint">Можно выбрать сразу 4 файла (3 линии звонков + 1 чаты)</div>
-            <input type="file" id="file-input" name="files" accept=".xlsx" multiple required style="display: none;">
+            <input type="file" id="file-input" accept=".xlsx,.csv" multiple style="display: none;">
         </div>
     </div>
 
@@ -29,7 +33,7 @@
         <input type="date" id="target_date" name="target_date" value="{{ target_date }}" required style="padding: 8px 10px; border: 1px solid #ccc; border-radius: 6px; font-size: 14px;">
     </div>
 
-    <button type="submit" style="background: #0056b3; color: #fff; border: none; padding: 10px 20px; border-radius: 6px; font-size: 15px; cursor: pointer;">
+    <button type="submit" id="submit-btn" style="background: #0056b3; color: #fff; border: none; padding: 10px 20px; border-radius: 6px; font-size: 15px; cursor: pointer;">
         Рассчитать
     </button>
 </form>
@@ -64,38 +68,329 @@
     {% endfor %}
 {% endif %}
 
+<script src="https://jsdelivr.net"></script>
 <script>
     const dropZone = document.getElementById('drop-zone');
     const fileInput = document.getElementById('file-input');
     const dropText = document.getElementById('drop-zone-text');
+    const calcForm = document.getElementById('calc-form');
+    const clientError = document.getElementById('client-error');
+    const submitBtn = document.getElementById('submit-btn');
+
+    let selectedFiles = new Array();
 
     function updateFileNames(files) {
         if (files && files.length > 0) {
+            selectedFiles = Array.from(files);
             dropZone.classList.add('has-file');
-            const names = Array.from(files).map(f => f.name).join(', ');
-            dropText.innerHTML = 'Выбрано файлов (<strong>' + files.length + '</strong>):<br><span style="font-size: 13px; text-decoration: none; color: #137333;">' + names + '</span>';
+            const names = selectedFiles.map(f => f.name).join(', ');
+            dropText.innerHTML = 'Выбрано файлов (<strong>' + selectedFiles.length + '</strong>):<br><span style="font-size: 13px; text-decoration: none; color: #137333;">' + names + '</span>';
         }
     }
 
-    fileInput.addEventListener('change', () => {
-        updateFileNames(fileInput.files);
-    });
+    fileInput.addEventListener('change', () => updateFileNames(fileInput.files));
 
     dropZone.addEventListener('dragover', (e) => {
         e.preventDefault();
         dropZone.classList.add('drag-over');
     });
 
-    dropZone.addEventListener('dragleave', () => {
-        dropZone.classList.remove('drag-over');
-    });
+    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
 
     dropZone.addEventListener('drop', (e) => {
         e.preventDefault();
         dropZone.classList.remove('drag-over');
         if (e.dataTransfer.files.length > 0) {
-            fileInput.files = e.dataTransfer.files;
             updateFileNames(e.dataTransfer.files);
+        }
+    });
+
+    function norm(val) {
+        if (val === null || val === undefined) return '';
+        return String(val).replace(/\s+/g, ' ').trim().toLowerCase();
+    }
+
+    function getSourceDate(targetDateStr) {
+        const parts = targetDateStr.split('-').map(Number);
+        const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+        const day = dt.getUTCDay();
+        let offset = -1;
+        if (day === 1) offset = -3;
+        else if (day === 0 || day === 6) offset = -7;
+        dt.setUTCDate(dt.getUTCDate() + offset);
+        return dt;
+    }
+
+    function formatDateRU(dt) {
+        const dd = String(dt.getUTCDate()).padStart(2, '0');
+        const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+        const yyyy = dt.getUTCFullYear();
+        return dd + '.' + mm + '.' + yyyy;
+    }
+
+    function formatDateISO(dt) {
+        const dd = String(dt.getUTCDate()).padStart(2, '0');
+        const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+        const yyyy = dt.getUTCFullYear();
+        return yyyy + '-' + mm + '-' + dd;
+    }
+
+    function parseDurationSeconds(val) {
+        if (val === null || val === undefined) return null;
+        const text = norm(val);
+        if (!text) return null;
+        let h = 0, m = 0, s = 0;
+        const hm = text.match(/(\d+)\s*час/);
+        const mm = text.match(/(\d+)\s*минут/);
+        const sm = text.match(/(\d+)\s*секунд/);
+        if (hm) h = parseInt(hm[1], 10);
+        if (mm) m = parseInt(mm[1], 10);
+        if (sm) s = parseInt(sm[1], 10);
+        const total = h * 3600 + m * 60 + s;
+        return total > 0 ? total : null;
+    }
+
+    function parseTimestampUTC(val) {
+        if (val === null || val === undefined) return null;
+        if (typeof val === 'number') {
+            const ms = Math.round((val - 25569) * 86400 * 1000);
+            return isNaN(ms) ? null : new Date(ms);
+        }
+        const text = String(val).trim();
+        if (!text) return null;
+        let m = text.match(/^(\d{4})-(\d{2})-(\d{2})[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?/);
+        if (m) {
+            return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)));
+        }
+        m = text.match(/^(\d{2})\.(\d{2})\.(\d{2,4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+        if (m) {
+            let yr = +m[3];
+            if (yr < 100) yr += 2000;
+            return new Date(Date.UTC(yr, +m[2] - 1, +m[1], +m[4], +m[5], +(m[6] || 0)));
+        }
+        return null;
+    }
+
+    function parseSabyChats(rows, filename, sourceDate) {
+        let reassignIdx = -1, solveIdx = -1, structIdx = -1, headerRow = -1;
+        for (let r = 0; r < Math.min(rows.length, 50); r++) {
+            const row = rows[r] || new Array();
+            for (let c = 0; c < row.length; c++) {
+                const nv = norm(row[c]);
+                if (nv.includes('переназначения в канал')) reassignIdx = c;
+                else if (nv.includes('время решения')) solveIdx = c;
+                else if (nv.includes('структура оператора')) structIdx = c;
+            }
+            if (reassignIdx !== -1) {
+                headerRow = r;
+                break;
+            }
+        }
+        if (reassignIdx === -1) {
+            throw new Error('В файле "' + filename + '" не найден столбец "Время переназначения в канал".');
+        }
+
+        const byDate = {};
+        for (let r = headerRow + 1; r < rows.length; r++) {
+            const row = rows[r] || new Array();
+            const dt = parseTimestampUTC(row[reassignIdx]);
+            if (!dt) continue;
+            const shifted = new Date(dt.getTime() + 3600 * 1000);
+            const dKey = formatDateISO(shifted);
+            const hour = shifted.getUTCHours();
+            const dur = solveIdx !== -1 ? parseDurationSeconds(row[solveIdx]) : null;
+            const st = (structIdx !== -1 && row[structIdx] != null) ? String(row[structIdx]).trim() : '';
+            if (!byDate[dKey]) byDate[dKey] = new Array();
+            byDate[dKey].push({ hour: hour, dur: dur, st: st });
+        }
+
+        const targetKey = formatDateISO(sourceDate);
+        const availableKeys = Object.keys(byDate).sort();
+        let usedKey = targetKey;
+        if (!byDate[targetKey] && availableKeys.length > 0) {
+            usedKey = availableKeys[availableKeys.length - 1];
+        }
+
+        const dayRecs = byDate[usedKey] || new Array();
+        const hourly = new Array(24).fill(0);
+        const durations = new Array();
+        const structs = {};
+
+        for (const rec of dayRecs) {
+            hourly[rec.hour] += 1;
+            if (rec.dur !== null) durations.push(rec.dur);
+            if (rec.st) structs[rec.st] = (structs[rec.st] || 0) + 1;
+        }
+
+        const calcAht = durations.length > 0
+            ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length)
+            : null;
+
+        let groupName = 'Чаты Saby';
+        const topStruct = Object.entries(structs).sort((a, b) => b[1] - a[1])[0];
+        if (topStruct) groupName = 'Чаты (' + topStruct[0] + ')';
+
+        const up = usedKey.split('-').map(Number);
+        const usedRu = formatDateRU(new Date(Date.UTC(up[0], up[1] - 1, up[2])));
+
+        return {
+group_name: groupName,
+            source_date: usedRu,
+            hourly_calls: hourly,
+            aht: calcAht
+        };
+    }
+
+    function parseCallsSheet(rows, filename, sourceDate) {
+        let groupName = filename.replace(/\.[^.]+$/, '');
+        let headerIdx = -1;
+        let hourMap = {};
+
+        for (let r = 0; r < rows.length; r++) {
+            const row = rows[r] || new Array();
+            const tempMap = {};
+            for (let c = 0; c < row.length; c++) {
+                if (row[c] === null || row[c] === undefined) continue;
+                const txt = String(row[c]).trim();
+                if (txt.includes('Группа') || txt.includes('Очередь') || txt.includes('Линия')) {
+                    if (c + 1 < row.length && row[c + 1]) groupName = String(row[c + 1]).trim();
+                    else if (txt.includes(':')) {
+                        const part = txt.split(':', 2).at(1).trim();
+                        if (part) groupName = part;
+                    }
+                }
+                const hm = txt.match(/^(\d{1,2}):00$/);
+                if (hm) {
+                    const h = parseInt(hm.at(1), 10);
+                    if (h >= 0 && h <= 23) tempMap[h] = c;
+                }
+            }
+            if (Object.keys(tempMap).length >= 12) {
+                headerIdx = r;
+                hourMap = tempMap;
+                break;
+            }
+        }
+
+        if (headerIdx === -1) {
+            throw new Error('В файле "' + filename + '" на листе "Звонки" не найдена таблица по часам.');
+        }
+
+        const daily = {};
+        for (let r = headerIdx + 1; r < rows.length; r++) {
+            const row = rows[r] || new Array();
+            let dayNum = null;
+            for (let c = 0; c < Math.min(3, row.length); c++) {
+                const cell = row[c];
+                if (cell === null || cell === undefined) continue;
+                if (typeof cell === 'number') {
+                    const d = Math.trunc(cell);
+                    if (d >= 1 && d <= 31) { dayNum = d; break; }
+                } else {
+                    const dm = String(cell).trim().match(/^0?(\d{1,2})(?:\s+[А-Яа-яA-Za-z]{2})?$/);
+                    if (dm) {
+                        const d = parseInt(dm.at(1), 10);
+                        if (d >= 1 && d <= 31) { dayNum = d; break; }
+                    }
+                }
+            }
+            if (dayNum === null) continue;
+
+            const counts = new Array(24).fill(0);
+            for (const [hStr, colIdx] of Object.entries(hourMap)) {
+                const val = row[colIdx];
+                if (val !== null && val !== undefined && !isNaN(Number(val))) {
+                    counts[Number(hStr)] = Math.trunc(Number(val));
+                }
+            }
+            daily[dayNum] = counts;
+        }
+
+        const days = Object.keys(daily).map(Number).sort((a, b) => a - b);
+        if (days.length === 0) {
+            throw new Error('В файле "' + filename + '" на листе "Звонки" не найдены данные по дням.');
+        }
+
+        const targetDay = sourceDate.getUTCDate();
+        const chosenDay = daily[targetDay] ? targetDay : days.at(-1);
+        const usedDt = new Date(Date.UTC(sourceDate.getUTCFullYear(), sourceDate.getUTCMonth(), chosenDay));
+
+        return {
+            group_name: groupName,
+            source_date: formatDateRU(usedDt),
+            hourly_calls: daily[chosenDay],
+            aht: null
+        };
+    }
+
+    calcForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        clientError.style.display = 'none';
+
+        if (!selectedFiles.length) {
+            clientError.textContent = 'Пожалуйста, выберите хотя бы один файл (.xlsx или .csv).';
+            clientError.style.display = 'block';
+            return;
+        }
+
+        const targetDateStr = document.getElementById('target_date').value;
+        if (!targetDateStr) {
+            clientError.textContent = 'Укажите дату прогноза.';
+            clientError.style.display = 'block';
+            return;
+        }
+
+        if (typeof XLSX === 'undefined') {
+            clientError.textContent = 'Библиотека чтения Excel ещё загружается, попробуйте нажать «Рассчитать» через 2 секунды.';
+            clientError.style.display = 'block';
+            return;
+        }
+
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Обработка...';
+
+        try {
+            const sourceDate = getSourceDate(targetDateStr);
+            const results = new Array();
+
+            for (const file of selectedFiles) {
+                const buf = await file.arrayBuffer();
+                const wb = XLSX.read(buf, { type: 'array', raw: true });
+
+                if (wb.SheetNames.includes('Звонки')) {
+                    const rows = XLSX.utils.sheet_to_json(wb.Sheets['Звонки'], { header: 1, defval: null });
+                    results.push(parseCallsSheet(rows, file.name, sourceDate));
+                } else {
+                    let chatSheetRows = null;
+                    for (const sName of wb.SheetNames) {
+                        const sheet = wb.Sheets[sName];
+                        const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: null });
+                        const hasReassign = rows.slice(0, 50).some(r =>
+                            Array.isArray(r) && r.some(cell => norm(cell).includes('переназначения в канал'))
+                        );
+                        if (hasReassign) {
+                            chatSheetRows = rows;
+                            break;
+                        }
+                    }
+
+                    if (chatSheetRows) {
+                        results.push(parseSabyChats(chatSheetRows, file.name, sourceDate));
+                    } else {
+                        const firstSheet = wb.SheetNames.at(0);
+                        const rows = XLSX.utils.sheet_to_json(wb.Sheets[firstSheet], { header: 1, defval: null });
+                        results.push(parseCallsSheet(rows, file.name, sourceDate));
+                    }
+                }
+            }
+
+            document.getElementById('parsed_payload').value = JSON.stringify(results);
+            calcForm.submit();
+        } catch (err) {
+            clientError.textContent = err.message || String(err);
+            clientError.style.display = 'block';
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Рассчитать';
         }
     });
 </script>
