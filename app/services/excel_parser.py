@@ -1,11 +1,11 @@
 import calendar
+import csv
 import io
 import re
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 import openpyxl
-import pandas as pd
 
 from app.services.erlang import calculate_agents
 
@@ -34,7 +34,7 @@ def _norm(val: Any) -> str:
 
 def _parse_russian_duration_to_seconds(val: Any) -> Optional[float]:
     """Преобразует строку вида '21 минута 8 секунд' в секунды."""
-    if pd.isna(val) or val is None:
+    if val is None:
         return None
     text = _norm(val)
     if not text:
@@ -59,16 +59,65 @@ def _parse_russian_duration_to_seconds(val: Any) -> Optional[float]:
     return float(total) if total > 0 else None
 
 
+def _parse_timestamp(val: Any) -> Optional[datetime]:
+    """Быстро преобразует значение ячейки (datetime или строку) в datetime."""
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val
+    text = str(val).strip()
+    if not text:
+        return None
+    for fmt in (
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%d.%m.%Y %H:%M:%S",
+        "%d.%m.%Y %H:%M",
+        "%d.%m.%y %H:%M:%S",
+        "%d.%m.%y %H:%M",
+    ):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def _iter_registry_rows(
+    file_bytes: bytes,
+    filename: str,
+    sheet_name: Optional[str] = None,
+):
+    """Потоково читает строки из .csv или .xlsx без нагрузки на память."""
+    if filename.lower().endswith(".csv"):
+        text = file_bytes.decode("utf-8-sig", errors="replace")
+        sample = text[:4096]
+        delimiter = ";" if sample.count(";") > sample.count(",") else ","
+        reader = csv.reader(io.StringIO(text), delimiter=delimiter)
+        for row in reader:
+            yield tuple(row)
+    else:
+        wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=True)
+        sheet = wb[sheet_name] if sheet_name and sheet_name in wb.sheetnames else wb.active
+        try:
+            for row in sheet.iter_rows(values_only=True):
+                yield row
+        finally:
+            wb.close()
+
+
 def _parse_saby_chats_registry(
     file_bytes: bytes,
     filename: str,
     target_date: date,
     default_aht: int = 600,
     sheet_name: Optional[str] = None,
-    header_row: int = 0,
 ) -> Dict[str, Any]:
     """
-    Парсит реестр чатов Saby (.csv или .xlsx):
+    Быстро парсит реестр чатов Saby (.csv или .xlsx) без pandas:
     1. Находит столбец 'Время переназначения в канал'.
     2. Прибавляет +1 час.
     3. Фильтрует по базовой дате (source_date).
@@ -76,71 +125,81 @@ def _parse_saby_chats_registry(
     """
     source_date = get_source_date(target_date)
 
-    if filename.lower().endswith(".csv"):
-        df = pd.read_csv(
-            io.BytesIO(file_bytes),
-            sep=None,
-            engine="python",
-            encoding="utf-8-sig",
-            skiprows=header_row,
-        )
-    else:
-        df = pd.read_excel(
-            io.BytesIO(file_bytes),
-            sheet_name=sheet_name if sheet_name is not None else 0,
-            header=header_row,
-        )
+    reassign_idx: Optional[int] = None
+    solve_idx: Optional[int] = None
+    struct_idx: Optional[int] = None
 
-    col_map = {_norm(c): c for c in df.columns}
+    records_by_date: Dict[date, List[Tuple[int, Optional[float], Optional[str]]]] = {}
 
-    reassign_col = None
-    for norm_name, orig_name in col_map.items():
-        if "переназначения в канал" in norm_name:
-            reassign_col = orig_name
-            break
+    for row in _iter_registry_rows(file_bytes, filename, sheet_name):
+        if reassign_idx is None:
+            for idx, cell in enumerate(row):
+                norm_val = _norm(cell)
+                if "переназначения в канал" in norm_val:
+                    reassign_idx = idx
+                elif "время решения" in norm_val:
+                    solve_idx = idx
+                elif "структура оператора" in norm_val:
+                    struct_idx = idx
+            continue
 
-    if reassign_col is None:
+        if reassign_idx >= len(row):
+            continue
+
+        dt = _parse_timestamp(row[reassign_idx])
+        if dt is None:
+            continue
+
+        dt_shifted = dt + timedelta(hours=1)
+        rec_date = dt_shifted.date()
+        rec_hour = dt_shifted.hour
+
+        dur = None
+        if solve_idx is not None and solve_idx < len(row):
+            dur = _parse_russian_duration_to_seconds(row[solve_idx])
+
+        struct_val = None
+        if struct_idx is not None and struct_idx < len(row) and row[struct_idx] is not None:
+            s_text = str(row[struct_idx]).strip()
+            if s_text:
+                struct_val = s_text
+
+        records_by_date.setdefault(rec_date, []).append((rec_hour, dur, struct_val))
+
+    if reassign_idx is None:
         raise ValueError(
             f"В файле '{filename}' не найден столбец 'Время переназначения в канал'."
         )
 
-    df["dt_shifted"] = pd.to_datetime(df[reassign_col], errors="coerce") + pd.Timedelta(hours=1)
-    df = df.dropna(subset=["dt_shifted"])
-
-    df_day = df[df["dt_shifted"].dt.date == source_date].copy()
-
-    if df_day.empty and not df.empty:
-        fallback_date = df["dt_shifted"].dt.date.max()
-        df_day = df[df["dt_shifted"].dt.date == fallback_date].copy()
-        used_date = fallback_date
+    if source_date in records_by_date:
+        used_date = source_date
+        day_records = records_by_date[source_date]
+    elif records_by_date:
+        used_date = max(records_by_date.keys())
+        day_records = records_by_date[used_date]
     else:
         used_date = source_date
+        day_records = []
 
     hourly_counts = {h: 0 for h in range(24)}
-    if not df_day.empty:
-        counts = df_day["dt_shifted"].dt.hour.value_counts().to_dict()
-        for h, cnt in counts.items():
-            hourly_counts[int(h)] = int(cnt)
+    durations: List[float] = []
+    struct_counts: Dict[str, int] = {}
 
-    calculated_aht = default_aht
-    solve_col = next(
-        (orig for norm, orig in col_map.items() if "время решения" in norm),
-        None,
+    for h, dur, struct_val in day_records:
+        hourly_counts[h] += 1
+        if dur is not None:
+            durations.append(dur)
+        if struct_val:
+            struct_counts[struct_val] = struct_counts.get(struct_val, 0) + 1
+
+    calculated_aht = (
+        int(round(sum(durations) / len(durations))) if durations else default_aht
     )
-    if solve_col and not df_day.empty:
-        durations = df_day[solve_col].apply(_parse_russian_duration_to_seconds).dropna()
-        if not durations.empty:
-            calculated_aht = int(round(durations.mean()))
 
     group_name = "Чаты Saby"
-    struct_col = next(
-        (orig for norm, orig in col_map.items() if "структура оператора" in norm),
-        None,
-    )
-    if struct_col and not df_day.empty:
-        top_struct = df_day[struct_col].dropna().mode()
-        if not top_struct.empty:
-            group_name = f"Чаты ({top_struct.iloc[0]})"
+    if struct_counts:
+        top_struct = max(struct_counts.items(), key=lambda x: x[1])[0]
+        group_name = f"Чаты ({top_struct})"
 
     return {
         "group_name": group_name,
@@ -187,68 +246,64 @@ def _parse_calls_excel(
     default_aht: int = 600,
 ) -> Dict[str, Any]:
     """Парсит стандартную Excel-выгрузку звонков (лист 'Звонки')."""
-    wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
+    wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=True)
     sheet = wb["Звонки"] if "Звонки" in wb.sheetnames else wb.active
 
     source_date = get_source_date(target_date)
     group_name = filename.rsplit(".", 1)[0]
-    header_row_idx: Optional[int] = None
+    header_found = False
     hour_col_map: Dict[int, int] = {}
-
-    rows = list(sheet.iter_rows(values_only=True))
-    wb.close()
-
-    for r_idx, row in enumerate(rows):
-        for c_idx, cell in enumerate(row):
-            if cell is None:
-                continue
-            text = str(cell).strip()
-            if "Группа" in text or "Очередь" in text or "Линия" in text:
-                if c_idx + 1 < len(row) and row[c_idx + 1]:
-                    group_name = str(row[c_idx + 1]).strip()
-                elif ":" in text:
-                    part = text.split(":", 1)[1].strip()
-                    if part:
-                        group_name = part
-
-        found_map = _is_hourly_header(row)
-        if found_map:
-            header_row_idx = r_idx
-            hour_col_map = found_map
-            break
-
-    if header_row_idx is None:
-        raise ValueError(f"В файле '{filename}' не найдена таблица по часам.")
-
     daily_data: Dict[int, Dict[int, int]] = {}
-    for row in rows[header_row_idx + 1 :]:
-        day_num = None
-        for cell in row[:3]:
-            day_num = _parse_day_number(cell)
-            if day_num is not None:
-                break
-        if day_num is None:
-            continue
 
-        hourly_counts = {h: 0 for h in range(24)}
-        for h, col_idx in hour_col_map.items():
-            if col_idx < len(row) and row[col_idx] is not None:
-                try:
-                    hourly_counts[h] = int(float(row[col_idx]))
-                except (ValueError, TypeError):
-                    hourly_counts[h] = 0
-        daily_data[day_num] = hourly_counts
+    try:
+        for row in sheet.iter_rows(values_only=True):
+            if not header_found:
+                for c_idx, cell in enumerate(row):
+                    if cell is None:
+                        continue
+                    text = str(cell).strip()
+                    if "Группа" in text or "Очередь" in text or "Линия" in text:
+                        if c_idx + 1 < len(row) and row[c_idx + 1]:
+                            group_name = str(row[c_idx + 1]).strip()
+                        elif ":" in text:
+                            part = text.split(":", 1)[1].strip()
+                            if part:
+                                group_name = part
+
+                found_map = _is_hourly_header(row)
+                if found_map:
+                    header_found = True
+                    hour_col_map = found_map
+                continue
+
+            day_num = None
+            for cell in row[:3]:
+                day_num = _parse_day_number(cell)
+                if day_num is not None:
+                    break
+            if day_num is None:
+                continue
+
+            hourly_counts = {h: 0 for h in range(24)}
+            for h, col_idx in hour_col_map.items():
+                if col_idx < len(row) and row[col_idx] is not None:
+                    try:
+                        hourly_counts[h] = int(float(row[col_idx]))
+                    except (ValueError, TypeError):
+                        hourly_counts[h] = 0
+            daily_data[day_num] = hourly_counts
+    finally:
+        wb.close()
+
+    if not header_found:
+        raise ValueError(f"В файле '{filename}' не найдена таблица по часам.")
 
     if not daily_data:
         raise ValueError(f"В файле '{filename}' не найдены данные по дням.")
 
     chosen_day = source_date.day if source_date.day in daily_data else max(daily_data.keys())
     max_day_in_month = calendar.monthrange(source_date.year, source_date.month)[1]
-    used_date = (
-        source_date
-        if source_date.day in daily_data
-        else source_date.replace(day=min(chosen_day, max_day_in_month))
-    )
+    used_date = source_date if source_date.day in daily_data else source_date.replace(day=min(chosen_day, max_day_in_month))
 
     return {
         "group_name": group_name,
@@ -270,27 +325,26 @@ def parse_excel_file(
 
     wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=True)
     found_sheet: Optional[str] = None
-    found_row: Optional[int] = None
 
-    for s_name in wb.sheetnames:
-        sheet = wb[s_name]
-        for idx, row in enumerate(sheet.iter_rows(min_row=1, max_row=100, values_only=True)):
-            if any("переназначения в канал" in _norm(cell) for cell in row):
-                found_sheet = s_name
-                found_row = idx
+    try:
+        for s_name in wb.sheetnames:
+            sheet = wb[s_name]
+            for row in sheet.iter_rows(min_row=1, max_row=50, values_only=True):
+                if any("переназначения в канал" in _norm(cell) for cell in row):
+                    found_sheet = s_name
+                    break
+            if found_sheet is not None:
                 break
-        if found_sheet is not None:
-            break
-    wb.close()
+    finally:
+        wb.close()
 
-    if found_sheet is not None and found_row is not None:
+    if found_sheet is not None:
         return _parse_saby_chats_registry(
             file_bytes=file_bytes,
             filename=filename,
             target_date=target_date,
             default_aht=default_aht,
             sheet_name=found_sheet,
-            header_row=found_row,
         )
 
     return _parse_calls_excel(file_bytes, filename, target_date, default_aht)
@@ -309,6 +363,7 @@ def build_forecast_tables(
     Возвращает список таблиц (словарей) для рендера в calculator.html.
     """
     target_date = datetime.strptime(target_date_str, "%Y-%m-%d").date()
+
     parsed = parse_excel_file(
         file_bytes=file_bytes,
         filename=filename,
@@ -347,4 +402,3 @@ def build_forecast_tables(
     }
 
     return [table_data]
-
