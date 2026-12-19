@@ -1,8 +1,8 @@
 import calendar
 import io
 import re
-from datetime import date, datetime, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import date, timedelta
+from typing import Any, Dict, Optional, Tuple
 
 import openpyxl
 import pandas as pd
@@ -23,11 +23,18 @@ def get_source_date(target_date: date) -> date:
     return target_date - timedelta(days=1)
 
 
+def _norm(val: Any) -> str:
+    """Нормализует текст ячейки: убирает переносы строк и лишние пробелы."""
+    if val is None:
+        return ""
+    return re.sub(r"\s+", " ", str(val)).strip().lower()
+
+
 def _parse_russian_duration_to_seconds(val: Any) -> Optional[float]:
     """Преобразует строку вида '21 минута 8 секунд' в секунды."""
     if pd.isna(val) or val is None:
         return None
-    text = str(val).strip().lower()
+    text = _norm(val)
     if not text:
         return None
 
@@ -55,11 +62,12 @@ def _parse_saby_chats_registry(
     filename: str,
     target_date: date,
     default_aht: int = 600,
+    sheet_name: Optional[str] = None,
     header_row: int = 0,
 ) -> Dict[str, Any]:
     """
     Парсит реестр чатов Saby (.csv или .xlsx):
-    1. Берёт 'Время переназначения в канал'.
+    1. Находит столбец 'Время переназначения в канал'.
     2. Прибавляет +1 час.
     3. Фильтрует по базовой дате (source_date).
     4. Группирует по часам (0..23) и считает средний AHT из 'Время решения'.
@@ -75,15 +83,27 @@ def _parse_saby_chats_registry(
             skiprows=header_row,
         )
     else:
-        df = pd.read_excel(io.BytesIO(file_bytes), header=header_row)
+        df = pd.read_excel(
+            io.BytesIO(file_bytes),
+            sheet_name=sheet_name if sheet_name is not None else 0,
+            header=header_row,
+        )
 
-    df.columns = [str(c).strip() for c in df.columns]
+    # Нормализуем названия колонок
+    col_map = {_norm(c): c for c in df.columns}
 
-    col_reassign = "Время переназначения в канал"
-    if col_reassign not in df.columns:
-        raise ValueError(f"В файле '{filename}' не найден столбец '{col_reassign}'.")
+    reassign_col = None
+    for norm_name, orig_name in col_map.items():
+        if "переназначения в канал" in norm_name:
+            reassign_col = orig_name
+            break
 
-    df["dt_shifted"] = pd.to_datetime(df[col_reassign], errors="coerce") + pd.Timedelta(hours=1)
+    if reassign_col is None:
+        raise ValueError(
+            f"В файле '{filename}' не найден столбец 'Время переназначения в канал'."
+        )
+
+    df["dt_shifted"] = pd.to_datetime(df[reassign_col], errors="coerce") + pd.Timedelta(hours=1)
     df = df.dropna(subset=["dt_shifted"])
 
     df_day = df[df["dt_shifted"].dt.date == source_date].copy()
@@ -102,14 +122,22 @@ def _parse_saby_chats_registry(
             hourly_counts[int(h)] = int(cnt)
 
     calculated_aht = default_aht
-    if "Время решения" in df_day.columns and not df_day.empty:
-        durations = df_day["Время решения"].apply(_parse_russian_duration_to_seconds).dropna()
+    solve_col = next(
+        (orig for norm, orig in col_map.items() if "время решения" in norm),
+        None,
+    )
+    if solve_col and not df_day.empty:
+        durations = df_day[solve_col].apply(_parse_russian_duration_to_seconds).dropna()
         if not durations.empty:
             calculated_aht = int(round(durations.mean()))
 
     group_name = "Чаты Saby"
-    if "Структура оператора" in df_day.columns and not df_day.empty:
-        top_struct = df_day["Структура оператора"].dropna().mode()
+    struct_col = next(
+        (orig for norm, orig in col_map.items() if "структура оператора" in norm),
+        None,
+    )
+    if struct_col and not df_day.empty:
+        top_struct = df_day[struct_col].dropna().mode()
         if not top_struct.empty:
             group_name = f"Чаты ({top_struct.iloc[0]})"
 
@@ -238,30 +266,41 @@ def parse_excel_file(
     default_aht: int = 600,
 ) -> Dict[str, Any]:
     """
-    Единая точка входа: определяет тип файла (реестр чатов Saby или сводка звонков)
-    и возвращает унифицированный словарь с почасовой нагрузкой.
+    Единая точка входа: ищет признаки реестра чатов Saby на всех листах файла,
+    иначе разбирает файл как сводку звонков.
     """
     if filename.lower().endswith(".csv"):
         return _parse_saby_chats_registry(file_bytes, filename, target_date, default_aht)
 
     wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=True)
-    sheet = wb.active
-    chat_header_row: Optional[int] = None
+    found_sheet: Optional[str] = None
+    found_row: Optional[int] = None
 
-    for idx, row in enumerate(sheet.iter_rows(min_row=1, max_row=30, values_only=True)):
-        headers = [str(cell).strip() if cell is not None else "" for cell in row]
-        if "Время переназначения в канал" in headers:
-            chat_header_row = idx
+    for s_name in wb.sheetnames:
+        sheet = wb[s_name]
+        for idx, row in enumerate(sheet.iter_rows(min_row=1, max_row=100, values_only=True)):
+            if any("переназначения в канал" in _norm(cell) for cell in row):
+                found_sheet = s_name
+                found_row = idx
+                break
+        if found_sheet is not None:
             break
     wb.close()
 
-    if chat_header_row is not None:
+    if found_sheet is not None and found_row is not None:
         return _parse_saby_chats_registry(
-            file_bytes, filename, target_date, default_aht, header_row=chat_header_row
+            file_bytes=file_bytes,
+            filename=filename,
+            target_date=target_date,
+            default_aht=default_aht,
+            sheet_name=found_sheet,
+            header_row=found_row,
         )
 
     return _parse_calls_excel(file_bytes, filename, target_date, default_aht)
 
 
-# Алиас для совместимости, если в calculator.py импортируется старое имя функции
+# Алиасы для совместимости с любым названием функции в calculator.py
 parse_excel = parse_excel_file
+parse_file = parse_excel_file
+parse_statistics = parse_excel_file
