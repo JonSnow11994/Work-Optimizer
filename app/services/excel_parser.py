@@ -1,7 +1,7 @@
 import calendar
 import io
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 import openpyxl
@@ -147,7 +147,6 @@ def _parse_saby_chats_registry(
         "source_date": used_date.strftime("%d.%m.%Y"),
         "hourly_calls": hourly_counts,
         "aht": calculated_aht,
-        "channel_type": "chats",
     }
 
 
@@ -256,7 +255,6 @@ def _parse_calls_excel(
         "source_date": used_date.strftime("%d.%m.%Y"),
         "hourly_calls": daily_data[chosen_day],
         "aht": default_aht,
-        "channel_type": "calls",
     }
 
 
@@ -299,13 +297,16 @@ def parse_excel_file(
 
 
 def build_forecast_tables(
-    files_data: List[Tuple[str, bytes]],
-    target_date: date,
+    file_bytes: bytes,
+    target_date_str: str,
     aht: int = 600,
-    target_sl: float = 80.0,
+    target_sl: float = 0.80,
     target_time: int = 20,
-    **kwargs: Any,
-) -> Dict[str, Any]:
+    filename: str = "file.xlsx",
+) -> List[Dict[str, Any]]:
     """
-    Главная функция, вызываемая из app/routers/calculator.py.
-    Принимает список кортежей (filename, file_bytes), дату прогноза и параметры Эрланга,
+    Вызывается из app/routers/calculator.py для каждого загруженного файла.
+    Возвращает список таблиц (словарей) для рендера в calculator.html.
+    """
+    target_date = datetime.strptime(target_date_str, "%Y-%m-%d").date()
+
