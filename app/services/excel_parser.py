@@ -2,10 +2,12 @@ import calendar
 import io
 import re
 from datetime import date, timedelta
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import openpyxl
 import pandas as pd
+
+from app.services.erlang import calculate_agents
 
 
 def get_source_date(target_date: date) -> date:
@@ -89,7 +91,6 @@ def _parse_saby_chats_registry(
             header=header_row,
         )
 
-    # Нормализуем названия колонок
     col_map = {_norm(c): c for c in df.columns}
 
     reassign_col = None
@@ -265,10 +266,7 @@ def parse_excel_file(
     target_date: date,
     default_aht: int = 600,
 ) -> Dict[str, Any]:
-    """
-    Единая точка входа: ищет признаки реестра чатов Saby на всех листах файла,
-    иначе разбирает файл как сводку звонков.
-    """
+    """Определяет тип файла (реестр чатов Saby или сводка звонков) и парсит его."""
     if filename.lower().endswith(".csv"):
         return _parse_saby_chats_registry(file_bytes, filename, target_date, default_aht)
 
@@ -300,7 +298,14 @@ def parse_excel_file(
     return _parse_calls_excel(file_bytes, filename, target_date, default_aht)
 
 
-# Алиасы для совместимости с любым названием функции в calculator.py
-parse_excel = parse_excel_file
-parse_file = parse_excel_file
-parse_statistics = parse_excel_file
+def build_forecast_tables(
+    files_data: List[Tuple[str, bytes]],
+    target_date: date,
+    aht: int = 600,
+    target_sl: float = 80.0,
+    target_time: int = 20,
+    **kwargs: Any,
+) -> Dict[str, Any]:
+    """
+    Главная функция, вызываемая из app/routers/calculator.py.
+    Принимает список кортежей (filename, file_bytes), дату прогноза и параметры Эрланга,
